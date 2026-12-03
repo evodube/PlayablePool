@@ -1048,8 +1048,8 @@ namespace fp
 		// console closes, so taking whatever it was (an NPC, a chair, something across the cell) left every table
 		// you looked at afterwards with no prompt and no way to play
 		if (s.useConsolePick && player) {
-			if (auto picked = RE::Console::GetPickRef().get(); picked && !picked->IsActor() && !IsOurs(picked.get()) && picked->Get3D() &&
-				IsPoolTable(picked.get()) && (picked->data.location - player->data.location).Length() < s.aimDistance + 300.0f) {
+			if (auto picked = RE::Console::GetPickRef().get(); picked && !picked->IsActor() && !IsOurs(picked.get()) &&
+				(picked->Get3D() || IsPrecombined(picked.get())) && IsPoolTable(picked.get()) && (picked->data.location - player->data.location).Length() < s.aimDistance + 300.0f) {
 				return picked.get();
 			}
 		}
@@ -1069,20 +1069,27 @@ namespace fp
 		float              bestScore = std::numeric_limits<float>::max();
 		ForEachLoadedCell([&](RE::TESObjectCELL* a_cell) {
 			a_cell->ForEachReferenceInRange(origin, s.aimDistance + 300.0f, [&](RE::TESObjectREFR* a_ref) {
-				auto* root = a_ref && !a_ref->IsActor() && !a_ref->IsDisabled() && !IsOurs(a_ref) ? a_ref->Get3D() : nullptr;
-				if (!root) {
+				if (!a_ref || a_ref->IsActor() || a_ref->IsDisabled() || IsOurs(a_ref)) {
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
-				const auto& b = root->worldBound;
-				const bool  pool = IsPoolTable(a_ref);
-				if (!pool && (b.fRadius < 40.0f || b.fRadius > 300.0f)) {  // roughly table sized
+				// no 3D: unloaded, or (a pool table only) drawn as part of its cell's precombined mesh
+				if (!a_ref->Get3D() && !IsPrecombined(a_ref)) {
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
-				const auto  oc = b.center - origin;
+				const bool   pool = IsPoolTable(a_ref);
+				RE::NiPoint3 centre;
+				float        radius = 0.0f;
+				if ((!a_ref->Get3D() && !pool) || !TableBound(a_ref, centre, radius)) {
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				if (!pool && (radius < 40.0f || radius > 300.0f)) {  // roughly table sized
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				const auto  oc = centre - origin;
 				const float t = oc.Dot(dir);
 				const float miss2 = oc.SqrLength() - t * t;
 				// the view line passes near the object's middle, within reach
-				if (t > 0.0f && t < s.aimDistance + b.fRadius && miss2 <= b.fRadius * b.fRadius * 0.5f) {
+				if (t > 0.0f && t < s.aimDistance + radius && miss2 <= radius * radius * 0.5f) {
 					const float score = t + (pool ? 0.0f : 100000.0f);
 					if (score < bestScore) {
 						best = a_ref;
@@ -1245,16 +1252,81 @@ namespace fp
 
 	bool Game::FrameOf(RE::TESObjectREFR* a_table, Frame& a_out) const
 	{
-		auto* root = a_table ? a_table->Get3D() : nullptr;
-		if (!root) {
+		if (!a_table) {
 			return false;
 		}
-		const auto& w = root->GetWorldTransform();
+		RE::NiTransform w;
+		if (auto* root = a_table->Get3D()) {
+			w = root->GetWorldTransform();
+		} else if (!RefTransform(a_table, w)) {
+			return false;
+		}
 		a_out.tableRot = w.rotate;
 		a_out.rot = AxisSwap(Settings::Get().lengthAxis).Transpose() * w.rotate;
 		a_out.origin = w.translate;
 		a_out.scale = w.scale;
 		return true;
+	}
+
+	bool Game::RefTransform(const RE::TESObjectREFR* a_ref, RE::NiTransform& a_out)
+	{
+		// A table built into its cell's precombined mesh (Cabot House, the bar in Boston Common, and others) has no
+		// 3D of its own: it's drawn as part of the combined mesh, so Get3D() is null. Its transform comes from the
+		// reference itself, as the Creation Kit placed it. Same convention as the 3D's world rotate: world -> table
+		// (ToWorld uses the transpose). Angles are clockwise, applied X, then Y, then Z.
+		if (!a_ref || !a_ref->GetObjectReference()) {
+			return false;
+		}
+		const auto& a = a_ref->data.angle;
+		const float cx = std::cos(a.x), sx = std::sin(a.x);
+		const float cy = std::cos(a.y), sy = std::sin(a.y);
+		const float cz = std::cos(a.z), sz = std::sin(a.z);
+		// table -> world = Rz(-z) * Ry(-y) * Rx(-x) (the usual counter-clockwise matrices, negated angles)
+		RE::NiMatrix3 rx, ry, rz;
+		rx.entry[0] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		rx.entry[1] = { 0.0f, cx, sx, 0.0f };
+		rx.entry[2] = { 0.0f, -sx, cx, 0.0f };
+		ry.entry[0] = { cy, 0.0f, -sy, 0.0f };
+		ry.entry[1] = { 0.0f, 1.0f, 0.0f, 0.0f };
+		ry.entry[2] = { sy, 0.0f, cy, 0.0f };
+		rz.entry[0] = { cz, sz, 0.0f, 0.0f };
+		rz.entry[1] = { -sz, cz, 0.0f, 0.0f };
+		rz.entry[2] = { 0.0f, 0.0f, 1.0f, 0.0f };
+		a_out.rotate = (rz * ry * rx).Transpose();
+		a_out.translate = a_ref->data.location;
+		a_out.scale = a_ref->refScale > 0 ? static_cast<float>(a_ref->refScale) / 100.0f : 1.0f;
+		return true;
+	}
+
+	bool Game::IsPrecombined(const RE::TESObjectREFR* a_ref)
+	{
+		// The game has no flag for this we can read cheaply: a reference in an attached (fully loaded) cell that
+		// still has no 3D of its own is drawn by the cell's precombined mesh. Only ever asked of would-be tables.
+		auto* cell = a_ref ? a_ref->GetParentCell() : nullptr;
+		return cell && cell->IsAttached() && !a_ref->Get3D();
+	}
+
+	bool Game::TableBound(RE::TESObjectREFR* a_ref, RE::NiPoint3& a_center, float& a_radius)
+	{
+		// where a table is and how big, for the crosshair: its 3D's bound, or for a precombined table (no 3D) its
+		// base object's bounds (OBND) placed where the reference stands
+		if (auto* root = a_ref ? a_ref->Get3D() : nullptr) {
+			a_center = root->worldBound.center;
+			a_radius = root->worldBound.fRadius;
+			return true;
+		}
+		RE::NiTransform w;
+		auto*           base = a_ref ? a_ref->GetObjectReference() : nullptr;
+		if (!base || !RefTransform(a_ref, w)) {
+			return false;
+		}
+		const auto&        b = base->boundData;
+		const RE::NiPoint3 lo{ static_cast<float>(b.boundMin.x), static_cast<float>(b.boundMin.y), static_cast<float>(b.boundMin.z) };
+		const RE::NiPoint3 hi{ static_cast<float>(b.boundMax.x), static_cast<float>(b.boundMax.y), static_cast<float>(b.boundMax.z) };
+		const RE::NiPoint3 mid = (lo + hi) * 0.5f;
+		a_center = w.translate + w.rotate.Transpose() * (mid * w.scale);
+		a_radius = (hi - lo).Length() * 0.5f * w.scale;
+		return a_radius > 1.0f;
 	}
 
 	RE::NiPoint3 Game::ToWorld(const Frame& a_frame, pool::Vec2 a_pos, float a_height) const

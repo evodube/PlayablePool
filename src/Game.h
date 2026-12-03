@@ -430,6 +430,9 @@ namespace fp
 		static std::string  ModelPath(const RE::TESObjectREFR* a_ref);
 		static void         LogTable(RE::TESObjectREFR* a_table, const Frame& a_frame);
 		static bool         IsPoolTable(const RE::TESObjectREFR* a_ref);
+		static bool         IsPrecombined(const RE::TESObjectREFR* a_ref);  // in a loaded cell, but drawn by its precombined mesh
+		static bool         RefTransform(const RE::TESObjectREFR* a_ref, RE::NiTransform& a_out);  // the 3D's transform, from the ref
+		static bool         TableBound(RE::TESObjectREFR* a_ref, RE::NiPoint3& a_center, float& a_radius);
 		static bool         TakenOver(const RE::TESObjectREFR* a_table);  // another mod's game uses this table (Barstool Games)
 		void                ToggleTables();                              // [Keys] iTables: hands off every table, or back on
 		static bool         IsGamePaused();
