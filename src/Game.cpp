@@ -1133,14 +1133,45 @@ namespace fp
 		return path ? path : "";
 	}
 
+	bool Game::IsPoolTableBase(RE::TESBoundObject* a_base)
+	{
+		// Worked out once per base object, not per reference: the cell walks ask this of every reference in every
+		// loaded cell, and building and lowercasing a model path string each time is what made the 10 s happiness
+		// scan a 30-60 ms hitch. One cache per thread (no lock in those walks), emptied with every load; forms made
+		// at runtime (FF) aren't kept, since their IDs come and go
+		thread_local std::unordered_map<RE::TESFormID, bool> known;
+		thread_local std::uint32_t                           knownLoad = 0;
+		if (!a_base) {
+			return false;
+		}
+		if (knownLoad != LoadCount()) {
+			knownLoad = LoadCount();
+			known.clear();
+		}
+		const auto id = a_base->GetFormID();
+		const bool keep = (id >> 24) != 0xFF;
+		if (keep) {
+			if (auto it = known.find(id); it != known.end()) {
+				return it->second;
+			}
+		}
+		auto*       model = a_base->As<RE::TESModel>();
+		const char* raw = model ? model->GetModel() : nullptr;
+		std::string path = raw ? raw : "";
+		std::ranges::transform(path, path.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+		const bool pool = path.find("pooltable") != std::string::npos && path.find("rack") == std::string::npos;
+		if (keep) {
+			known.emplace(id, pool);
+		}
+		return pool;
+	}
+
 	bool Game::IsPoolTable(const RE::TESObjectREFR* a_ref)
 	{
-		if (IsKitPreview(a_ref)) {
+		if (!a_ref || IsKitPreview(a_ref)) {
 			return false;  // the one following your crosshair while you set a kit up: not a table yet
 		}
-		auto path = ModelPath(a_ref);
-		std::ranges::transform(path, path.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
-		return path.find("pooltable") != std::string::npos && path.find("rack") == std::string::npos && !TakenOver(a_ref);
+		return IsPoolTableBase(a_ref->GetObjectReference()) && !TakenOver(a_ref);
 	}
 
 	bool Game::TakenOver(const RE::TESObjectREFR* a_table)
@@ -1662,6 +1693,9 @@ namespace fp
 		if (building != _building.load()) {
 			_building = building;
 			log::info("build mode {}: pool {}", building ? "open" : "closed", building ? "paused" : "carries on");
+			if (!building) {
+				_happinessRescan = true;  // a table may have been built, moved or scrapped: walk the loaded cells again
+			}
 			if (building) {
 				std::scoped_lock lock(_hudMutex);
 				_hud.prompt.clear();

@@ -430,6 +430,7 @@ namespace fp
 		static std::string  ModelPath(const RE::TESObjectREFR* a_ref);
 		static void         LogTable(RE::TESObjectREFR* a_table, const Frame& a_frame);
 		static bool         IsPoolTable(const RE::TESObjectREFR* a_ref);
+		static bool         IsPoolTableBase(RE::TESBoundObject* a_base);  // the base's model is a pool table (not a rack); cached per base
 		static bool         IsPrecombined(const RE::TESObjectREFR* a_ref);  // in a loaded cell, but drawn by its precombined mesh
 		static bool         RefTransform(const RE::TESObjectREFR* a_ref, RE::NiTransform& a_out);  // the 3D's transform, from the ref
 		static bool         TableBound(RE::TESObjectREFR* a_ref, RE::NiPoint3& a_center, float& a_radius);
@@ -588,6 +589,9 @@ namespace fp
 		std::unordered_map<RE::TESFormID, int> _happinessSent;  // tables given their settlement happiness this load
 		std::uint32_t                          _happinessLoad{ 0 };
 		float                                  _happinessScan{ 3.0f };
+		std::vector<RE::TESObjectCELL*>        _happinessCells;         // the loaded cells already walked, sorted
+		int                                    _happinessWant{ -1 };    // the setting they were walked for
+		bool                                   _happinessRescan{ true };  // the workshop menu was open: walk them all again
 		void                                   TickHappiness(float a_dt);
 		static std::uint32_t                   LoadCount();  // goes up with every save loaded or new game  // the pool tables near you (TickWatchers), nearest first
 		std::vector<std::pair<RE::ObjectRefHandle, std::chrono::steady_clock::time_point>> _pairSince;  // tables with two watchers there, since when

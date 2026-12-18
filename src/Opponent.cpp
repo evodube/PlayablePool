@@ -1794,9 +1794,13 @@ namespace fp
 
 	void Game::TickHappiness(float a_dt)
 	{
-		// settlement happiness: every 10 s, the pool tables in the loaded cells, each told once per loaded save (and
-		// again if the setting changes). The script only touches tables built in a settlement's workshop (linked to
-		// its workbench); kit tables aren't even asked
+		// settlement happiness: the pool tables in the loaded cells, each told once per loaded save (and again if the
+		// setting changes). The script only touches tables built in a settlement's workshop (linked to its
+		// workbench); kit tables aren't even asked.
+		// Looked at every 10 s, but a cell's references are only walked when there's something new to find: cells
+		// that weren't loaded last time, or all of them after the workshop menu was open (a table built, moved or
+		// scrapped), the setting changed or a save loaded. Walking every reference of every loaded cell every 10 s
+		// was a 30-60 ms hitch each time
 		_happinessScan -= a_dt;
 		if (_happinessScan > 0.0f || !Anim::OwnPackageReady()) {
 			return;
@@ -1805,17 +1809,36 @@ namespace fp
 		if (_happinessLoad != LoadCount()) {
 			_happinessLoad = LoadCount();
 			_happinessSent.clear();
+			_happinessRescan = true;
 		}
 		const int want = Settings::Get().settlementHappiness;
+		if (want != _happinessWant) {
+			_happinessWant = want;
+			_happinessRescan = true;
+		}
+		std::vector<RE::TESObjectCELL*> cells;
+		util::ForEachLoadedCell([&](RE::TESObjectCELL* a_cell) { cells.push_back(a_cell); });
+		std::ranges::sort(cells);
+		std::vector<RE::TESObjectCELL*> walk;
+		if (_happinessRescan) {
+			walk = cells;
+		} else {
+			std::ranges::set_difference(cells, _happinessCells, std::back_inserter(walk));
+		}
+		_happinessCells = std::move(cells);
+		_happinessRescan = false;
+		if (walk.empty()) {
+			return;
+		}
 		std::vector<RE::TESObjectREFR*> tables;
-		util::ForEachLoadedCell([&](RE::TESObjectCELL* a_cell) {
-			a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+		for (auto* cell : walk) {
+			cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
 				if (a_ref && !a_ref->IsActor() && !a_ref->IsDisabled() && !a_ref->IsDeleted() && IsPoolTable(a_ref) && !IsKitTable(a_ref)) {
 					tables.push_back(a_ref);
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
 			});
-		});
+		}
 		for (auto* table : tables) {
 			auto it = _happinessSent.find(table->GetFormID());
 			if (it == _happinessSent.end() || it->second != want) {
